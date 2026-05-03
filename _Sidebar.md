@@ -1,6 +1,7 @@
 - [Home](Home)
 - [Architecture](Architecture)
 - [Infrastructure](Infrastructure)
+- [RFC Architecture](RFC-Architecture)
 - [Makefile](Makefile)
 - [Bus](Bus)
 - [Core](Core)
@@ -8,3 +9,4 @@
 - [Validation](Validation)
 - [Notes](Notes)
 - [Work reports](Work-reports)
+- [Scripts](Scripts)

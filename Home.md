@@ -54,6 +54,8 @@ make check
 | Horizon | `http://api.mqtt.local/horizon` |
 | Telescope | `http://api.mqtt.local/telescope` |
 | Mercure | `http://localhost:1337/.well-known/mercure` |
+| Grafana | `http://localhost:3002`, `admin` / `admin` |
+| Prometheus | `http://localhost:9090` |
 | Frontend | `http://mqtt.local` |
 | Bus health | `http://localhost` с заголовком `Host: bus.localhost` |
 
@@ -102,118 +104,11 @@ make core-consume
 make core-horizon
 ```
 
-## RFC: сохранение архитектуры
+## Архитектурные правила
 
-Статус: принято.
-
-### Контекст
-
-Проект принимает MQTT-пакеты от устройств, проводит их через интеграционную
-шину и сохраняет интерпретированные данные. Архитектура должна выдерживать
-несколько MQTT topic-групп, tenant/site-сегментацию и отдельные Mosquitto-
-кластеры без изменения downstream-контракта.
-
-### Решение
-
-Основной runtime-поток остается таким:
-
-```text
-Devices -> Mosquitto cluster(s) -> bus instance(s) -> Redis Streams outbox
-        -> Kafka mqtt.events -> core consumer -> ClickHouse
-                                      |
-                                      -> Mercure events
-                                      -> PostgreSQL: users, devices, app data
-```
-
-Архитектурные инварианты:
-
-- `bus` остается PHP CLI worker-ом без SQL-хранилища.
-- `bus` загружает локальный `.env` перед `config/config.php`; реальные
-  переменные окружения имеют приоритет над локальным файлом.
-- Экземпляров `bus` может быть несколько; деление идет через env-настройки
-  `MQTT_TOPIC`, `MQTT_HOST`, `MQTT_CLIENT_ID`, `OUTBOX_BUS_ID`.
-- Перед Kafka используется Redis Streams outbox. Enqueue выполняется атомарным
-  Lua-скриптом через `SCRIPT LOAD`/`EVALSHA`; `XACK` делается только после
-  успешного Kafka `flush`.
-- Kafka-контракт между `bus` и `core` стабилен: key - исходный MQTT topic,
-  value - исходный MQTT payload.
-- `core` владеет HTTP API, пользователями, устройствами, интерпретацией
-  пакетов, записью в ClickHouse и realtime-публикацией в Mercure.
-- Запросы из Application-слоя в инфраструктурные read-модели описываются через
-  Criteria/value-объекты. Eloquent `Builder`, модели и relation API не
-  протекают в Application-код, а Repository остаются тонкими адаптерами без
-  собственной бизнес-логики и скрытых query-сценариев.
-- Laradock/Docker описывает локальную разработку и не является частью стендовой
-  runtime-архитектуры.
-- PHP-код ведется в `strict_types`; классы закрываются через `final`, а
-  неизменяемые adapter/value/service объекты через `readonly`, когда это не
-  конфликтует с framework extension points.
-- В PHP-коде глобальные классы импортируются через `use`, без leading slash в
-  теле класса.
-
-Пример стандартного использования Criteria:
-
-```php
-<?php
-
-declare(strict_types=1);
-
-namespace Core\Application\Devices\Query;
-
-use Core\Application\Persistence\SearchCriteria\Units\FilterType;
-use Core\Application\Persistence\SearchCriteria\Units\Order;
-use Core\Application\Persistence\Units\Criteria;
-use Core\Application\Persistence\Units\Filter;
-use Core\Application\Persistence\Units\OrderType;
-
-final readonly class ListUserDevicesHandler
-{
-    public function criteria(ListUserDevicesQuery $query): Criteria
-    {
-        return new Criteria(
-            filters: [
-                new Filter('user_id', FilterType::EQUAL, $query->userId),
-                new Filter('name', FilterType::LIKE, $query->nameMask),
-            ],
-            orders: [
-                new Order('id', OrderType::DESC),
-            ],
-            limit: $query->limit,
-        );
-    }
-}
-```
-
-Eloquent-specific применение Criteria остается в Infrastructure:
-
-```php
-<?php
-
-declare(strict_types=1);
-
-namespace Core\Infrastructure\PostgreSql;
-
-use App\Models\Device;
-use Core\Application\Persistence\SearchCriteria\Contracts\Criteria;
-use Core\Infrastructure\Persistence\SQL\EloquentCriteriaContext;
-use Illuminate\Database\Eloquent\Collection;
-
-final readonly class EloquentDeviceReadRepository
-{
-    /**
-     * @return Collection<int, Device>
-     */
-    public function matching(Criteria $criteria): Collection
-    {
-        $query = new EloquentCriteriaContext(Device::query())->query($criteria);
-
-        return $query->get();
-    }
-}
-```
-
-Изменения, которые нарушают эти инварианты, оформляются отдельным RFC-разделом
-в README перед реализацией.
+Правила DDD, CQRS и Hexagonal Clean Architecture вынесены в
+[RFC: сохранение архитектуры](RFC-Architecture). Изменения, которые
+нарушают эти инварианты, оформляются отдельным RFC до реализации.
 
 ## Проверки и CI
 
@@ -241,30 +136,31 @@ make down
 make restart
 ```
 
-Полный список команд описан в [docs/makefile.md](docs/makefile.md).
+Полный список команд описан в [docs/makefile.md](Makefile).
 
 ## Документация
 
-Полная документация хранится в `docs/` и синхронизируется в wiki:
+Полная документация хранится в репозитории и синхронизируется в wiki.
+Source of truth остается в Git: изменения документации проходят через обычный
+review вместе с кодом.
 
-- GitHub Wiki: `https://github.com/robotateme/mqtt-project/wiki`
-- GitLab Wiki: `https://gitlab.com/robotateme/mqtt-project/-/wikis/home`
-
-`docs/` остается source of truth: изменения документации проходят через обычный
-Git review вместе с кодом. Для публикации в wiki используйте
-`scripts/sync-wiki.sh`.
-
-- [Архитектура](docs/architecture.md)
-- [Инфраструктура](docs/infrastructure.md)
-- [Makefile-команды](docs/makefile.md)
-- [Bus](docs/bus.md)
-- [Core](docs/core.md)
-- [Frontend](frontend/README.md)
-- [Проверка и статический анализ](docs/validation.md)
-- [Замечания](docs/notes.md)
-- [Отчеты о проделанной работе](docs/work-reports.md)
-- [Скрипты синхронизации](scripts/README.md)
+- [Архитектура](Architecture)
+- [Инфраструктура](Infrastructure)
+- [RFC: сохранение архитектуры](RFC-Architecture)
+- [Makefile-команды](Makefile)
+- [Bus](Bus)
+- [Core](Core)
+- [Frontend](Frontend)
+- [Проверка и статический анализ](Validation)
+- [Замечания](Notes)
+- [Отчеты о проделанной работе](Work-reports)
+- [Скрипты синхронизации](Scripts)
 
 Диаграмма архитектуры хранится в PlantUML-исходнике
 `docs/architecture.puml`; PNG для просмотра лежит в
 `docs/assets/architecture.png`.
+
+Wiki:
+
+- GitHub Wiki: `https://github.com/robotateme/mqtt-project/wiki`
+- GitLab Wiki: `https://gitlab.com/robotateme/mqtt-project/-/wikis/home`
